@@ -4,7 +4,7 @@ import NoteCard from './components/NoteCard.jsx';
 import NoteModal from './components/NoteModal.jsx';
 import { exportAllNotesAsMarkdown } from './utils/exportNotes.js';
 
-const API_BASE = import.meta.env.VITE_API_URL || 'http://localhost:3001';
+const API_BASE = (import.meta.env.VITE_API_URL || 'http://localhost:3001').replace(/\/+$/, '');
 const NOTES_URL = `${API_BASE}/notes`;
 const TOKEN_KEY = 'notenest_token';
 
