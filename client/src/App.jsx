@@ -119,6 +119,16 @@ export default function App() {
     setSearchQuery('');
   }
 
+  function clearExpiredSession() {
+    localStorage.removeItem(TOKEN_KEY);
+    setToken('');
+    setUser(null);
+    setActiveSession(null);
+    setNotes([]);
+    setSelectedTag(null);
+    setSearchQuery('');
+  }
+
   async function handleStartSession() {
     setSessionError('');
     try {
@@ -126,6 +136,10 @@ export default function App() {
         method: 'POST',
         headers: { Authorization: `Bearer ${token}` },
       });
+      if (response.status === 401) {
+        clearExpiredSession();
+        return;
+      }
       const data = await response.json();
       if (!response.ok) {
         setSessionError(data.error || 'Could not start session.');
@@ -154,6 +168,10 @@ export default function App() {
         },
         body: JSON.stringify({ code }),
       });
+      if (response.status === 401) {
+        clearExpiredSession();
+        return;
+      }
       const data = await response.json();
       if (!response.ok) {
         setSessionError(data.error || 'Could not join session.');
@@ -192,6 +210,10 @@ export default function App() {
       const response = await fetch(url, {
         headers: { Authorization: `Bearer ${activeToken}` },
       });
+      if (response.status === 401) {
+        clearExpiredSession();
+        return;
+      }
       if (!response.ok) throw new Error('Failed to load notes.');
       const data = await response.json();
       setNotes(data);
