@@ -1,22 +1,89 @@
 const express = require('express');
 const cors = require('cors');
 const crypto = require('crypto');
+const fs = require('fs');
+const path = require('path');
 
 const app = express();
-const PORT = process.env.PORT || 3001;
+const PORT = Number(process.env.PORT) || 3001;
+const DATA_FILE = process.env.DATA_FILE
+  ? path.resolve(process.env.DATA_FILE)
+  : path.join(__dirname, 'data', 'store.json');
 
 // Middleware: allow requests from our React app
 app.use(cors());
 app.use(express.json());
 
-// In-memory storage (resets when the server restarts)
-const users = []; // { id, username, displayName, passwordHash, createdAt }
-const authSessions = new Map(); // token -> { userId, expiresAt }
-const collabRooms = new Map(); // code -> { code, createdBy, members: Set<userId> }
-const notes = []; // { id, userId, sessionId, title, content, tags, colour, pinned, createdAt }
+// Persistent storage (atomic JSON file store; zero native dependencies)
+let users = []; // { id, username, displayName, passwordHash, createdAt }
+let authSessions = new Map(); // token -> { userId, expiresAt }
+let collabRooms = new Map(); // code -> { code, createdBy, members: Set<userId> }
+let notes = []; // { id, userId, sessionId, title, content, tags, colour, pinned, createdAt }
 
 // Connected browser tabs listening for live updates: Map<res, { userId, sessionId }>
 const sseClients = new Map();
+
+function saveStore() {
+  const dir = path.dirname(DATA_FILE);
+  fs.mkdirSync(dir, { recursive: true });
+
+  const now = Date.now();
+  const activeSessions = Array.from(authSessions.entries()).filter(
+    ([, s]) => s && s.expiresAt > now
+  );
+  const serializedRooms = Array.from(collabRooms.entries()).map(([code, room]) => [
+    code,
+    {
+      code: room.code,
+      createdBy: room.createdBy,
+      members: Array.from(room.members),
+    },
+  ]);
+
+  const payload = JSON.stringify(
+    {
+      users,
+      authSessions: activeSessions,
+      collabRooms: serializedRooms,
+      notes,
+    },
+    null,
+    2
+  );
+
+  const tmpPath = `${DATA_FILE}.${process.pid}.tmp`;
+  fs.writeFileSync(tmpPath, payload, 'utf8');
+  fs.renameSync(tmpPath, DATA_FILE);
+}
+
+function loadStore() {
+  if (!fs.existsSync(DATA_FILE)) return false;
+  try {
+    const raw = JSON.parse(fs.readFileSync(DATA_FILE, 'utf8'));
+    users = Array.isArray(raw.users) ? raw.users : [];
+    const now = Date.now();
+    authSessions = new Map(
+      (Array.isArray(raw.authSessions) ? raw.authSessions : []).filter(
+        ([, s]) => s && s.expiresAt > now
+      )
+    );
+    collabRooms = new Map(
+      (Array.isArray(raw.collabRooms) ? raw.collabRooms : []).map(([code, room]) => [
+        code,
+        {
+          code: room.code,
+          createdBy: room.createdBy,
+          members: new Set(Array.isArray(room.members) ? room.members : []),
+        },
+      ])
+    );
+    notes = Array.isArray(raw.notes) ? raw.notes : [];
+    return true;
+  } catch (err) {
+    console.error('Failed to load store.json, starting fresh:', err.message);
+    return false;
+  }
+}
 
 // --- Password & Auth Session Helpers ---
 
@@ -37,6 +104,7 @@ function createAuthSession(userId) {
   const token = crypto.randomBytes(32).toString('hex');
   const expiresAt = Date.now() + 24 * 60 * 60 * 1000; // 24 hours
   authSessions.set(token, { userId, expiresAt });
+  saveStore();
   return token;
 }
 
@@ -46,6 +114,7 @@ function getUserFromToken(token) {
   if (!session) return null;
   if (Date.now() > session.expiresAt) {
     authSessions.delete(token);
+    saveStore();
     return null;
   }
   return users.find((u) => u.id === session.userId) || null;
@@ -79,17 +148,21 @@ function createWelcomeNoteForUser(userId, displayName) {
   });
 }
 
-// Seed one demo user so you can sign in right away or register a new account
-(function seedDemoUser() {
-  const demoId = crypto.randomUUID();
-  users.push({
-    id: demoId,
-    username: 'asha',
-    displayName: 'Asha',
-    passwordHash: hashPassword('notenest123'),
-    createdAt: new Date().toISOString(),
-  });
-  createWelcomeNoteForUser(demoId, 'Asha');
+// Load persisted state or seed demo account on first boot
+(function initStore() {
+  const loaded = loadStore();
+  if (!loaded || users.length === 0) {
+    const demoId = crypto.randomUUID();
+    users.push({
+      id: demoId,
+      username: 'asha',
+      displayName: 'Asha',
+      passwordHash: hashPassword('notenest123'),
+      createdAt: new Date().toISOString(),
+    });
+    createWelcomeNoteForUser(demoId, 'Asha');
+    saveStore();
+  }
 })();
 
 // Middleware: require a valid login token
@@ -109,6 +182,11 @@ function requireAuth(req, res, next) {
   req.token = token;
   next();
 }
+
+// Health check
+app.get('/health', (req, res) => {
+  res.json({ status: 'ok', users: users.length, notes: notes.length });
+});
 
 // --- Auth Routes ---
 
@@ -187,6 +265,7 @@ app.post('/auth/login', (req, res) => {
 
 app.post('/auth/logout', requireAuth, (req, res) => {
   authSessions.delete(req.token);
+  saveStore();
   res.json({ message: 'Signed out.' });
 });
 
@@ -223,6 +302,7 @@ app.post('/collab/create', requireAuth, (req, res) => {
     createdBy: req.user.id,
     members: new Set([req.user.id]),
   });
+  saveStore();
 
   res.status(201).json({ code });
 });
@@ -244,6 +324,7 @@ app.post('/collab/join', requireAuth, (req, res) => {
   }
 
   room.members.add(req.user.id);
+  saveStore();
   res.json({ code: room.code });
 });
 
@@ -253,15 +334,11 @@ function broadcastChange(userId, sessionId, eventName, payload) {
   const message = `event: ${eventName}\ndata: ${JSON.stringify(payload)}\n\n`;
   for (const [clientRes, info] of sseClients.entries()) {
     if (sessionId) {
-      // Shared session: notify everyone currently viewing this session
       if (info.sessionId === sessionId) {
         clientRes.write(message);
       }
-    } else {
-      // Personal notebook: notify only this user's personal tabs
-      if (info.userId === userId && info.sessionId === null) {
-        clientRes.write(message);
-      }
+    } else if (info.userId === userId && info.sessionId === null) {
+      clientRes.write(message);
     }
   }
 }
@@ -365,6 +442,7 @@ app.post('/notes', requireAuth, (req, res) => {
   };
 
   notes.push(newNote);
+  saveStore();
   const publicNote = toPublicNote(newNote);
   broadcastChange(req.user.id, sessionId, 'note:created', publicNote);
   res.status(201).json(publicNote);
@@ -413,6 +491,7 @@ app.put('/notes/:id', requireAuth, (req, res) => {
     note.pinned = Boolean(pinned);
   }
 
+  saveStore();
   const publicNote = toPublicNote(note);
   broadcastChange(note.userId, note.sessionId, 'note:updated', publicNote);
   res.json(publicNote);
@@ -432,6 +511,7 @@ app.delete('/notes/:id', requireAuth, (req, res) => {
   }
 
   const [deletedNote] = notes.splice(index, 1);
+  saveStore();
   broadcastChange(deletedNote.userId, deletedNote.sessionId, 'note:deleted', {
     id: deletedNote.id,
   });
@@ -452,6 +532,6 @@ app.use((err, req, res, next) => {
   res.status(500).json({ error: 'Something went wrong on the server.' });
 });
 
-app.listen(PORT, () => {
-  console.log(`NoteNest API running at http://localhost:${PORT}`);
+app.listen(PORT, '0.0.0.0', () => {
+  console.log(`NoteNest API running at http://localhost:${PORT} (data: ${DATA_FILE})`);
 });

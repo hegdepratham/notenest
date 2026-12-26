@@ -1,12 +1,14 @@
 # NoteNest
 
-A real-time Markdown note-taking web app built with Express, React (Vite), Server-Sent Events (SSE), and per-user / shared-session support.
+A real-time Markdown note-taking web app built with Express, React (Vite), Server-Sent Events (SSE), per-user accounts, shared collaborative sessions, and persistent file-backed storage.
 
 ## Features
-- **Express REST API** (`POST`, `GET`, `PUT`, `DELETE /notes`) with validation and error handling
-- **Classic React UI**: multi-column card grid, card colours, pin-to-top, clickable tag chips, live search, and modal editor
-- **Authentication & Shared Sessions**: personal accounts (`scrypt` password hashing) plus 6-character session codes so friends can collaborate live from separate accounts
-- **Real-Time Live Sync**: Server-Sent Events (`/events`) sync changes across open tabs instantly
+
+- **Express REST API** (`GET`, `POST`, `PUT`, `DELETE /notes`, plus `GET /health`) with validation and error handling
+- **Persistent Storage**: Zero-dependency atomic JSON file store (`server/data/store.json`, configurable via `DATA_FILE`) so users, sessions, rooms, and notes survive server restarts
+- **Authentication & Shared Sessions**: Personal accounts (`scrypt` password hashing with random salt + `timingSafeEqual`) plus 6-character session codes for live collaboration between separate accounts
+- **Real-Time Live Sync**: Server-Sent Events (`/events`) sync note changes across open tabs and collaborators instantly
+- **Classic React UI**: Multi-column card grid, card colours, pin-to-top, clickable tag chips, live search, and modal editor
 - **Sanitized Markdown**: Edit/Preview toggle powered by `marked` and `DOMPurify`
 - **Export**: Download individual notes as `.pdf` (`jsPDF`) or all notes as a single `.md` file
 
@@ -26,20 +28,28 @@ A real-time Markdown note-taking web app built with Express, React (Vite), Serve
    npm run dev
    ```
 
-Demo account: `asha` / `notenest123` (or create your own account).
+A starter account (`asha` / `notenest123`) is seeded on first boot when the data store is empty, or you can register your own account.
+
+## Environment Variables
+
+**Server (`server/`):**
+- `PORT` (default `3001`)
+- `DATA_FILE` (optional path to persistent JSON store; defaults to `server/data/store.json`)
+
+**Client (`client/`):**
+- `VITE_API_URL` (optional backend URL; defaults to `http://localhost:3001`)
 
 ## Hosting (Free Tier)
 
 ### 1. Backend (`server/`) on Render
-- Create a **Web Service** on [Render](https://render.com) pointing to your GitHub repo.
+- Create a **Web Service** pointing to this repo.
 - **Root Directory**: `server`
 - **Build Command**: `npm install`
 - **Start Command**: `npm start`
-- Copy your deployed backend URL (e.g. `https://notenest-api.onrender.com`).
+- **Note**: On ephemeral filesystems, attach a persistent disk and point `DATA_FILE` to a path inside that mount so data survives redeploys.
 
 ### 2. Frontend (`client/`) on Vercel or Render
-- Create a project on [Vercel](https://vercel.com) (or a Static Site on Render) pointing to your GitHub repo.
 - **Root Directory**: `client`
 - **Build Command**: `npm run build`
 - **Output Directory**: `dist`
-- **Environment Variable**: set `VITE_API_URL` to your backend URL (e.g. `https://notenest-api.onrender.com`).
+- **Environment Variable**: set `VITE_API_URL` to your deployed backend URL.
